@@ -86,25 +86,26 @@ class AsyncCrawler:
         await self.session.close()
 
     async def add_page_visit(self, normalized_url):
-        if self.should_stop:
-            return False
-        if self.max_pages <= len(self.page_data):
-            self.should_stop = True
-            print("Reached maximum number of pages to crawl.")
-            for task in self.all_task:
-                task.cancel()
-            return False
-
         async with self.lock:
+            if self.should_stop:
+                return False
             if normalized_url in self.page_data:
                 return False
-            else:
-                return True
+            if self.max_pages <= len(self.page_data):
+                self.should_stop = True
+                print("Reached maximum number of pages to crawl.")
+                for task in self.all_task:
+                    if not task.done():
+                        task.cancel()
+                return False
+            return True
 
     async def get_html(self, url):
         try:
             async with self.session.get(
-            url, headers={"User-Agent": "BootCrawler/1.0"}
+                url,
+                headers={"User-Agent": "BootCrawler/1.0"},
+                timeout=10,
             ) as request_link:
 
                 if request_link.status > 399:
@@ -148,18 +149,21 @@ class AsyncCrawler:
             async with self.lock:
                 self.page_data[normalized_current] = page_info
 
-            new_url = []
-            for next_url in get_urls_from_html(html, self.base_url):
-                task = asyncio.create_task(self.crawl_page(next_url))
-                new_url.append(task)
-                self.all_task.add(task)
+        if self.should_stop:
+            return
 
-            if new_url:
-                try:
-                    await asyncio.gather(*new_url, return_exceptions=True)
-                finally:
-                    for task in new_url:
-                        self.all_task.discard(task)
+        new_url = []
+        for next_url in get_urls_from_html(html, self.base_url):
+            task = asyncio.create_task(self.crawl_page(next_url))
+            new_url.append(task)
+            self.all_task.add(task)
+
+        if new_url:
+            try:
+                await asyncio.gather(*new_url, return_exceptions=True)
+            finally:
+                for task in new_url:
+                    self.all_task.discard(task)
 
     async def crawl(self):
         await self.crawl_page(self.base_url)
